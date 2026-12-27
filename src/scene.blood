@@ -1,0 +1,156 @@
+namespace src
+
+@overflow(wrap)
+priv fn mix(n: u32) -> u32 {
+    let x = (n ^ (n >> 16)) * 0x7feb352d
+    x = (x ^ (x >> 15)) * 0x846ca68b
+    x ^ (x >> 16)
+}
+
+priv fn magnitude(x: i32) -> i32 {
+    if x < 0 { -x } else { x }
+}
+
+priv fn rgb(r: i32, g: i32, b: i32) -> u32 {
+    ((r.to_u32() << 16) | (g.to_u32() << 8)) | b.to_u32()
+}
+
+priv fn cloud(x: i32, y: i32) -> i32 {
+    (mix((y * 1619 + x).to_u32()) & 63).to_i32()
+}
+
+priv fn noise(x: i32, y: i32, cell: i32) -> i32 {
+    let cx = x / cell
+    let cy = y / cell
+    let fx = x % cell
+    let fy = y % cell
+    let sx = fx * fx * (3 * cell - 2 * fx) / (cell * cell)
+    let sy = fy * fy * (3 * cell - 2 * fy) / (cell * cell)
+    let a = cloud(cx, cy) * (cell - sx) + cloud(cx + 1, cy) * sx
+    let b = cloud(cx, cy + 1) * (cell - sx) + cloud(cx + 1, cy + 1) * sx
+    (a * (cell - sy) + b * sy) / (cell * cell)
+}
+
+priv fn paint_sky(mut sky: [u32], width: i32, height: i32) {
+    let horizon = height * 7 / 10
+    for y in 0..height {
+        let distance = magnitude(y - horizon)
+        let glow = std.num.max(0, 15 - distance * 40 / height)
+        for x in 0..width {
+            let edge = magnitude(x * 2 - width) * 9 / width
+            let grain = (mix((x + y * width).to_u32()) & 3).to_i32()
+            let shade = if y < horizon {
+                noise(x, y * 2, 72) / 5 + noise(x + 379, y * 3, 31) / 10
+            } else {
+                noise(x, (y - horizon) * 20 + 100, 76) / 8
+            }
+            let light = std.num.max(0, glow + shade + grain - edge)
+            sky[(y * width + x).to_u64()] = if y < horizon {
+                rgb(6 + light, 5 + light / 2, 11 + light * 3 / 4)
+            } else {
+                rgb(5 + light, 3 + light / 4, 7 + light / 3)
+            }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Canvas { width: i32, height: i32 }
+
+priv fn dot(mut pixels: [u32], canvas: Canvas, x: i32, y: i32, color: u32) {
+    if x >= 0 && x < canvas.width && y >= 0 && y < canvas.height {
+        let offset = (y * canvas.width + x).to_u64()
+        if color > pixels[offset] { pixels[offset] = color }
+    }
+}
+
+priv fn impact(mut pixels: [u32], canvas: Canvas, x: i32, y: i32, age: i32, depth: i32, seed: u32) {
+    let radius = 1 + (age + 2) * (depth + 2) / 5
+    let rise = 1 + radius / 4
+    let red = 34 + (20 - age) * (depth + 2)
+    let rim = rgb(red, red / 9, red / 5)
+    for point in 0..(2 * radius + 1) {
+        let dx = point - radius
+        let dy = rise * (radius * radius - dx * dx) / (radius * radius)
+        dot(mut pixels, canvas, x + dx, y + dy, rim)
+        dot(mut pixels, canvas, x + dx, y - dy, rgb(red / 2, red / 16, red / 10))
+    }
+    if age < 9 {
+        let lift = age * (9 - age) * (depth + 1) / 9
+        let spray = rgb(120 + depth * 30 - age * 8, 13, 30)
+        dot(mut pixels, canvas, x - age, y - lift, spray)
+        dot(mut pixels, canvas, x + age / 2, y - lift / 2, spray)
+        if (seed & 1) == 0 {
+            dot(mut pixels, canvas, x + age, y - lift - 1, spray)
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn render(mut pixels: [u32], sky: [u32], width: i32, height: i32, tick: u32, lanes_per_five: i32) {
+    for i in 0..sky.len() { pixels[i] = sky[i] }
+    let canvas = Canvas { width, height }
+    // Staggered ballistic lanes; a cycle keeps its seed through impact and splash.
+    for lane in 0..(width * lanes_per_five / 5) {
+        let key = mix(lane.to_u32() + 17)
+        let depth = (key % 3).to_i32()
+        let speed = 4 + depth * 3 + ((key >> 9) & 3).to_i32()
+        let floor = height * (68 + ((key >> 18) % 29).to_i32()) / 100
+        let flight = (floor + 24 + speed - 1) / speed
+        let period = flight + 21 + ((key >> 4) & 15).to_i32()
+        let clock = tick + (key >> 16)
+        let seed = mix(key ^ (clock / period.to_u32()))
+        let age = (clock % period.to_u32()).to_i32()
+        let land = (seed % width.to_u32()).to_i32()
+        if age < flight {
+            let y = floor - (flight - age) * speed
+            let length = 4 + 4 * depth + ((seed >> 21) & 3).to_i32()
+            let x = land - (floor - y) * (depth + 2) / 22
+            for tail in 0..length {
+                let red = (58 + depth * 53 + ((seed >> 25) & 31).to_i32()) * (length - tail) / length
+                let tx = x - tail * (depth + 2) / 22
+                dot(mut pixels, canvas, tx, y - tail, rgb(red, red / 15, red / 6))
+                if depth == 2 && tail < 4 {
+                    dot(mut pixels, canvas, tx + 1, y - tail, rgb(red / 2, 3, red / 12))
+                }
+            }
+            if depth == 2 { dot(mut pixels, canvas, x, y - 1, rgb(239, 49, 65)) }
+        } else if age - flight < 20 {
+            impact(mut pixels, canvas, land, floor, age - flight, depth, seed)
+        }
+    }
+}
+
+test "rain changes across frames and clips on a narrow surface" {
+    let sky = [0u32; 96]
+    let a = [0u32; 96]
+    let b = [0u32; 96]
+    paint_sky(mut sky, 4, 24)
+    render(mut a, sky, 4, 24, 1, 4)
+    render(mut b, sky, 4, 24, 12, 4)
+    let changed: i32 = 0
+    let droplets: i32 = 0
+    for i in 0..96 {
+        if a[i] != b[i] { changed = changed + 1 }
+        if a[i] > sky[i] || b[i] > sky[i] { droplets = droplets + 1 }
+    }
+    assert changed > 0
+    assert droplets > 0
+    assert a[0] == sky[0]
+}
+
+test "denser rain covers more of the scene" {
+    let sky = Vec.filled(3200, 0u32)
+    let frame = Vec.filled(3200, 0u32)
+    let previous: i32 = 0
+    paint_sky(mut sky, 80, 40)
+    for density in [2i32, 4, 7] {
+        render(mut frame, sky, 80, 40, 82, density)
+        let covered: i32 = 0
+        for i in 0..sky.len() {
+            if frame[i] > sky[i] { covered = covered + 1 }
+        }
+        assert covered > previous
+        previous = covered
+    }
+}

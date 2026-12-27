@@ -1,0 +1,207 @@
+namespace src
+
+priv const RENDER_HEIGHT: i32 = 240
+priv const WM_DESTROY: u32 = 0x0002
+priv const WM_PAINT: u32 = 0x000f
+priv const WM_QUIT: u32 = 0x0012
+priv const WM_ERASEBKGND: u32 = 0x0014
+priv const WM_ACTIVATEAPP: u32 = 0x001c
+priv const WM_SETCURSOR: u32 = 0x0020
+priv const WM_SYSCOMMAND: u32 = 0x0112
+
+// These records and pointer-sized handle arguments are for the Win64 ABI.
+@repr(C)
+priv struct WindowClass {
+    style: u32 = 0
+    proc: u64
+    class_extra: i32 = 0
+    window_extra: i32 = 0
+    instance: u64
+    icon: u64 = 0
+    cursor: u64 = 0
+    background: u64 = 0
+    menu: u64 = 0
+    name: u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct Point { x: i32 = 0, y: i32 = 0 }
+
+@repr(C)
+priv struct Rect { left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0 }
+
+@repr(C)
+priv struct Message {
+    window: u64 = 0
+    id: u32 = 0
+    wp: u64 = 0
+    lp: i64 = 0
+    time: u32 = 0
+    cursor_x: i32 = 0
+    cursor_y: i32 = 0
+    reserved: u32 = 0
+}
+
+@repr(C)
+priv struct BitmapInfo {
+    size: u32 = 40
+    width: i32
+    height: i32
+    planes: u16 = 1
+    bits: u16 = 32
+    compression: u32 = 0
+    image_size: u32 = 0
+    x_density: i32 = 0
+    y_density: i32 = 0
+    colors: u32 = 0
+    important: u32 = 0
+    palette_entry: u32 = 0
+}
+
+priv extern service Callbacks {
+    @c_symbol("blood_rain_window_proc") fn window() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>;
+    @c_symbol("blood_rain_settings_proc") fn settings() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>;
+}
+
+priv extern service Win {
+    fn module(name: u64) -> u64 = "GetModuleHandleA";
+    fn ticks() -> u64 = "GetTickCount64";
+    fn register(cls: WindowClass) -> u16 = "RegisterClassA";
+    fn create(ex: u32, class: std.ffi.CStr, title: std.ffi.CStr, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, instance: u64, params: u64) -> u64 = "CreateWindowExA";
+    fn destroy(hwnd: u64) -> i32 = "DestroyWindow";
+    fn is_window(hwnd: u64) -> i32 = "IsWindow";
+    fn visible(hwnd: u64) -> i32 = "IsWindowVisible";
+    fn parent(hwnd: u64) -> u64 = "GetParent";
+    fn default_proc(hwnd: u64, message: u32, wp: u64, lp: i64) -> i64 = "DefWindowProcA";
+    fn show(hwnd: u64, command: i32) -> i32 = "ShowWindow";
+    fn dpi_aware() -> i32 = "SetProcessDPIAware";
+    fn metric(index: i32) -> i32 = "GetSystemMetrics";
+    fn cursor_pos(mut point: Point) -> i32 = "GetCursorPos";
+    fn cursor(handle: u64) -> u64 = "SetCursor";
+    fn post_quit(code: i32) = "PostQuitMessage";
+    fn peek(mut message: Message, hwnd: u64, first: u32, last: u32, remove: u32) -> i32 = "PeekMessageA";
+    fn translate(message: Message) -> i32 = "TranslateMessage";
+    fn dispatch(message: Message) -> i64 = "DispatchMessageA";
+    fn wait(count: u32, handles: u64, all: i32, millis: u32, mask: u32) -> u32 = "MsgWaitForMultipleObjects";
+    fn client(hwnd: u64, mut rect: Rect) -> i32 = "GetClientRect";
+    fn reposition(hwnd: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos";
+    fn validate(hwnd: u64, rect: u64) -> i32 = "ValidateRect";
+    fn dc(hwnd: u64) -> u64 = "GetDC";
+    fn release_dc(hwnd: u64, dc: u64) -> i32 = "ReleaseDC";
+    fn blit(dc: u64, x: i32, y: i32, dw: i32, dh: i32, sx: i32, sy: i32, sw: i32, sh: i32, @ptr pixels: [u32], image: BitmapInfo, usage: u32, rop: u32) -> i32 = "StretchDIBits";
+}
+
+@c_fn("blood_rain_window_proc")
+priv fn window_proc(hwnd: u64, message: u32, wp: u64, lp: i64) -> i64 {
+    provide { Win } { handle_window_message(hwnd, message, wp, lp) }
+}
+
+priv fn handle_window_message(hwnd: u64, message: u32, wp: u64, lp: i64) -> i64 needs { Win } {
+    match message {
+        WM_DESTROY => {
+            Win.post_quit(0)
+            return 0
+        },
+        WM_PAINT => {
+            let _ = Win.validate(hwnd, 0)
+            return 0
+        },
+        WM_ERASEBKGND => return 1,
+        WM_ACTIVATEAPP => {
+            if wp == 0 && Win.parent(hwnd) == 0 && Win.visible(hwnd) != 0 { let _ = Win.destroy(hwnd) }
+            return 0
+        },
+        WM_SETCURSOR => {
+            if Win.parent(hwnd) == 0 {
+                let _ = Win.cursor(0)
+                return 1
+            }
+        },
+        // Key, system key, mouse buttons and wheel (vertical or horizontal).
+        0x0100 | 0x0104 | 0x0201 | 0x0204 | 0x0207 | 0x020a | 0x020b | 0x020e => {
+            if Win.parent(hwnd) == 0 { let _ = Win.destroy(hwnd) }
+            return 0
+        },
+        WM_SYSCOMMAND => { if (wp & 0xfff0) == 0xf140 { return 0 } },
+        _ => {},
+    }
+    Win.default_proc(hwnd, message, wp, lp)
+}
+
+priv struct SaverWindow {
+    handle: u64
+    parent: u64
+    width: i32
+    started: u64
+    cursor: Point
+}
+
+priv fn open_window(parent: u64) -> Option<SaverWindow> needs { Win, Callbacks } {
+    let name = c"Blood Rain"
+    let instance = Win.module(0)
+    let cls = WindowClass { proc: Callbacks.window().raw(), instance, name: name.as_ptr() }
+    if Win.register(cls) == 0 { return .None }
+
+    let dims = Rect {}
+    let preview = parent != 0
+    if preview {
+        if Win.client(parent, mut dims) == 0 { return .None }
+    } else {
+        let _ = Win.dpi_aware()
+        dims = Rect { left: Win.metric(76), top: Win.metric(77), right: Win.metric(78), bottom: Win.metric(79) }
+    }
+    if dims.right <= 0 || dims.bottom <= 0 { return .None }
+    let style: u32 = if preview { 0x40000000 } else { 0x80000000 } // WS_CHILD / WS_POPUP
+    let handle = Win.create(if preview { 0 } else { 8 }, name, name, style,
+        dims.left, dims.top, dims.right, dims.bottom, parent, 0, instance, 0)
+    if handle == 0 { return .None }
+    let cursor = Point {}
+    if !preview { let _ = Win.cursor_pos(mut cursor) }
+    let _ = Win.show(handle, if preview { 4 } else { 5 })
+    let width = std.num.clamp(dims.right.to_i64() * RENDER_HEIGHT.to_i64() / dims.bottom.to_i64(), 120, 960).to_i32()
+    .Some(SaverWindow { handle, parent, width, started: Win.ticks(), cursor })
+}
+
+priv fn close_window(handle: u64) needs { Win } {
+    if Win.is_window(handle) != 0 { let _ = Win.destroy(handle) }
+}
+
+priv fn next_frame(window: SaverWindow, last_tick: u64) -> Option<u64> needs { Win } {
+    let message = Message {}
+    loop {
+        loop {
+            if Win.peek(mut message, 0, 0, 0, 1) == 0 { break }
+            if message.id == WM_QUIT { return .None }
+            let _ = Win.translate(message)
+            let _ = Win.dispatch(message)
+        }
+        if window.parent != 0 {
+            let client = Rect {}
+            let current = Rect {}
+            if Win.client(window.parent, mut client) == 0 || Win.client(window.handle, mut current) == 0 { return .None }
+            if client.right != current.right || client.bottom != current.bottom {
+                let _ = Win.reposition(window.handle, 0, 0, 0, client.right, client.bottom, 0x14)
+            }
+        } else {
+            let cursor = Point {}
+            if Win.cursor_pos(mut cursor) != 0 && (magnitude(cursor.x - window.cursor.x) > 5 ||
+                magnitude(cursor.y - window.cursor.y) > 5) { return .None }
+        }
+        let elapsed = Win.ticks() - window.started
+        let tick = elapsed * 60 / 1000 + 1
+        if last_tick != tick { return .Some(tick) }
+        let millis = (tick * 1000 + 59) / 60 - elapsed
+        let _ = Win.wait(0, 0, 0, millis.to_u32(), 0x04ff) // QS_ALLINPUT
+    }
+}
+
+priv fn present(hwnd: u64, pixels: [u32], width: i32, height: i32) needs { Win } {
+    let rect = Rect {}
+    if Win.client(hwnd, mut rect) == 0 || rect.right == 0 || rect.bottom == 0 { return }
+    let dc = Win.dc(hwnd)
+    if dc == 0 { return }
+    let image = BitmapInfo { width, height: -height }
+    let _ = Win.blit(dc, 0, 0, rect.right, rect.bottom, 0, 0, width, height, pixels, image, 0, 0x00cc0020)
+    let _ = Win.release_dc(hwnd, dc)
+}

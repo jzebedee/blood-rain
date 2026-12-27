@@ -1,0 +1,101 @@
+namespace src
+
+priv const WAVE_BUFFERS: u64 = 3
+priv const WAVE_SAMPLES: u32 = 768
+priv const WAVE_BYTES: u32 = WAVE_SAMPLES * 2
+priv const WAVE_HEADER_BYTES: u32 = 48
+priv const SLOT_BYTES: u64 = (WAVE_HEADER_BYTES + WAVE_BYTES).to_u64()
+
+// WAVEFORMATEX is packed to 2 bytes. These fields have their native offsets;
+// the trailing padding in Blood's record is not read by WinMM.
+@repr(C)
+priv struct WaveFormat {
+    tag: u16 = 1
+    channels: u16 = 1
+    rate: u32 = 22050
+    bytes_per_second: u32 = 44100
+    block_align: u16 = 2
+    bits: u16 = 16
+    extra: u16 = 0
+}
+
+@repr(C)
+@derive(Copy)
+priv struct WaveHeader {
+    data: u64
+    length: u32 = WAVE_BYTES
+    recorded: u32 = 0
+    user: u64 = 0
+    flags: u32 = 0
+    loops: u32 = 0
+    next: u64 = 0
+    reserved: u64 = 0
+}
+
+priv extern service Memory {
+    fn alloc(address: u64, size: u64, kind: u32, protection: u32) -> u64 = "VirtualAlloc";
+    fn free(address: u64, size: u64, kind: u32) -> i32 = "VirtualFree";
+    fn copy(dest: u64, @ptr source: [i16], bytes: u64) -> u64 = "memcpy";
+}
+
+priv extern service Wave {
+    fn open(mut handle: u64, device: u32, format: WaveFormat, callback: u64, instance: u64, flags: u32) -> u32 = "waveOutOpen";
+    fn prepare(handle: u64, header: u64, bytes: u32) -> u32 = "waveOutPrepareHeader";
+    fn write(handle: u64, header: u64, bytes: u32) -> u32 = "waveOutWrite";
+    fn reset(handle: u64) -> u32 = "waveOutReset";
+    fn unprepare(handle: u64, header: u64, bytes: u32) -> u32 = "waveOutUnprepareHeader";
+    fn close(handle: u64) -> u32 = "waveOutClose";
+}
+
+priv struct WaveOut {
+    handle: u64 = 0
+    storage: u64 = 0
+    prepared: u64 = 0
+    index: u64 = 0
+}
+
+priv fn WaveOut.header(w: WaveOut, index: u64) -> u64 { w.storage + index * SLOT_BYTES }
+
+priv fn open_wave() -> WaveOut needs { Wave, Memory, std.Unsafe } {
+    let handle: u64 = 0
+    if Wave.open(mut handle, 0xffffffff, WaveFormat {}, 0, 0, 0) != 0 { return WaveOut {} }
+    // Dedicated fixed addresses: WinMM retains the headers and samples until reset.
+    let storage = Memory.alloc(0, WAVE_BUFFERS * SLOT_BYTES, 0x3000, 4)
+    if storage == 0 {
+        let _ = Wave.close(handle)
+        return WaveOut {}
+    }
+    let wave = WaveOut { handle, storage }
+    for i in 0..WAVE_BUFFERS {
+        let header = wave.header(i)
+        std.ffi.MutPtr.from_raw<WaveHeader>(header).write(WaveHeader { data: header + WAVE_HEADER_BYTES.to_u64() })
+        if Wave.prepare(handle, header, WAVE_HEADER_BYTES) != 0 {
+            close_wave(wave)
+            return WaveOut {}
+        }
+        wave.prepared = wave.prepared + 1
+    }
+    wave
+}
+
+priv fn wave_ready(wave: WaveOut) -> bool needs { std.Unsafe } {
+    if wave.handle == 0 { return false }
+    let header = std.ffi.Ptr.from_raw<WaveHeader>(wave.header(wave.index))
+    (header.read().flags & 0x10) == 0 // WHDR_INQUEUE
+}
+
+priv fn submit_wave(mut wave: WaveOut, samples: [i16]) -> bool needs { Wave, Memory } {
+    let header = wave.header(wave.index)
+    let _ = Memory.copy(header + WAVE_HEADER_BYTES.to_u64(), samples, WAVE_BYTES.to_u64())
+    if Wave.write(wave.handle, header, WAVE_HEADER_BYTES) != 0 { return false }
+    wave.index = (wave.index + 1) % WAVE_BUFFERS
+    true
+}
+
+priv fn close_wave(wave: WaveOut) needs { Wave, Memory } {
+    if wave.handle == 0 { return }
+    let _ = Wave.reset(wave.handle)
+    for i in 0..wave.prepared { let _ = Wave.unprepare(wave.handle, wave.header(i), WAVE_HEADER_BYTES) }
+    let _ = Wave.close(wave.handle)
+    let _ = Memory.free(wave.storage, 0, 0x8000)
+}

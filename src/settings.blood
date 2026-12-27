@@ -1,0 +1,121 @@
+namespace src
+
+priv const HKCU: u64 = 0xffffffff80000001
+priv const DEFAULT_CHOICES: u32 = 0x00020001 // Normal volume, Steady rain
+priv const DENSITY_ID: i32 = 100
+priv const VOLUME_ID: i32 = 101
+priv const DEFAULTS_ID: i32 = 102
+
+priv extern service Settings {
+    fn get(key: u64, path: std.ffi.CStr, name: std.ffi.CStr, flags: u32, kind: u64, mut value: u32, mut size: u32) -> i32 = "RegGetValueA";
+    fn set(key: u64, path: std.ffi.CStr, name: std.ffi.CStr, kind: u32, @ptr value: [u32], size: u32) -> i32 = "RegSetKeyValueA";
+    fn dialog(instance: u64, @ptr template: [u32], owner: u64, proc: std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>, init: i64) -> i64 = "DialogBoxIndirectParamA";
+    fn end(dialog: u64, result: i64) -> i32 = "EndDialog";
+    fn send(dialog: u64, id: i32, msg: u32, wp: u64, lp: u64) -> i64 = "SendDlgItemMessageA";
+    fn alert(owner: u64, text: std.ffi.CStr, title: std.ffi.CStr, flags: u32) -> i32 = "MessageBoxA";
+}
+
+@derive(Copy)
+priv struct Choices { density_index: u64, volume_index: u64 }
+
+priv fn rain_density(c: Choices) -> i32 { [2i32, 4, 7][c.density_index] }
+priv fn rain_gain(c: Choices) -> i32 { [0i32, 50, 100, 150][c.volume_index] }
+
+priv fn load_choices() -> Choices needs { Settings } {
+    let value: u32 = 0
+    let size: u32 = 4
+    // RRF_RT_REG_DWORD
+    if Settings.get(HKCU, c"Software\\Blood Rain", c"Options", 0x10, 0, mut value, mut size) != 0 ||
+        (value & 0xffff) >= 3 || (value >> 16) >= 4 { value = DEFAULT_CHOICES }
+    Choices { density_index: (value & 0xffff).to_u64(), volume_index: (value >> 16).to_u64() }
+}
+
+priv fn select_choice(dialog: u64, id: i32, selected: u64) needs { Settings } {
+    let _ = Settings.send(dialog, id, 0x014e, selected, 0) // CB_SETCURSEL
+}
+
+priv fn populate(dialog: u64, id: i32, labels: [std.ffi.CStr], selected: u64) needs { Settings } {
+    for label in labels { let _ = Settings.send(dialog, id, 0x0143, 0, label.as_ptr()) } // CB_ADDSTRING
+    select_choice(dialog, id, selected)
+}
+
+@c_fn("blood_rain_settings_proc")
+priv fn settings_proc(dialog: u64, msg: u32, wp: u64, _lp: i64) -> i64 {
+    provide { Settings } { handle_settings_message(dialog, msg, wp) }
+}
+
+priv fn handle_settings_message(dialog: u64, msg: u32, wp: u64) -> i64 needs { Settings } {
+    if msg == 0x0110 { // WM_INITDIALOG
+        let choices = load_choices()
+        populate(dialog, DENSITY_ID, [c"Light", c"Steady", c"Heavy"], choices.density_index)
+        populate(dialog, VOLUME_ID, [c"Off", c"Quiet", c"Normal", c"Loud"], choices.volume_index)
+        return 1
+    }
+    if msg == 0x0010 || (msg == 0x0111 && (wp & 0xffff) == 2) { // WM_CLOSE or Cancel
+        let _ = Settings.end(dialog, 2)
+        return 1
+    }
+    if msg != 0x0111 { return 0 } // WM_COMMAND
+    let id = wp.to_u16().to_i32()
+    if id == DEFAULTS_ID {
+        select_choice(dialog, DENSITY_ID, (DEFAULT_CHOICES & 0xffff).to_u64())
+        select_choice(dialog, VOLUME_ID, (DEFAULT_CHOICES >> 16).to_u64())
+        return 1
+    }
+    if id != 1 { return 0 } // IDOK
+    let density = Settings.send(dialog, DENSITY_ID, 0x0147, 0, 0) // CB_GETCURSEL
+    let volume = Settings.send(dialog, VOLUME_ID, 0x0147, 0, 0)
+    if density < 0 || volume < 0 { return 1 }
+    let packed = density.to_u32() | (volume.to_u32() << 16)
+    if Settings.set(HKCU, c"Software\\Blood Rain", c"Options", 4, [packed], 4) != 0 {
+        let _ = Settings.alert(dialog, c"Could not save your screen saver settings.", c"Blood Rain Settings", 0x10)
+    } else {
+        let _ = Settings.end(dialog, 1)
+    }
+    1
+}
+
+// DLGTEMPLATE and DLGITEMTEMPLATE mix DWORDs and UTF-16 words. DWORD storage
+// gives the template its required alignment; items also start on even words.
+priv struct DialogTemplate { data: [u32; 128], used: u64 = 0 }
+
+priv fn DialogTemplate.word(mut t: DialogTemplate, value: u16) {
+    let index = t.used / 2
+    t.data[index] = t.data[index] | (value.to_u32() << ((t.used % 2) * 16).to_u32())
+    t.used = t.used + 1
+}
+
+priv fn DialogTemplate.words(mut t: DialogTemplate, values: [u16]) {
+    for value in values { t.word(value) }
+}
+
+priv fn DialogTemplate.text(mut t: DialogTemplate, ascii: str) {
+    for i in 0..ascii.len() { t.word(ascii.byte(i).to_u16()) }
+    t.word(0)
+}
+
+priv fn DialogTemplate.control(mut t: DialogTemplate, style: u32, cls: u16, x: u16, y: u16, w: u16, h: u16, id: u16, label: str) {
+    if (t.used & 1) != 0 { t.word(0) }
+    let flags = style | 0x50000000 // WS_CHILD | WS_VISIBLE
+    t.words([flags.to_u16(), (flags >> 16).to_u16(), 0, 0, x, y, w, h, id, 0xffff, cls])
+    t.text(label)
+    t.word(0) // No creation data.
+}
+
+priv fn configure(owner: u64) needs { Win, Settings, Callbacks } {
+    let t = DialogTemplate { data: [0u32; 128] }
+    // WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_SETFONT | DS_CENTER
+    t.words([0x08c0u16, 0x80c8, 0, 0, 8, 0, 0, 210, 100, 0, 0])
+    t.text("Blood Rain Settings")
+    t.word(9)
+    t.text("Segoe UI")
+    t.control(0, 0x82, 10, 13, 66, 10, 0xffff, "&Rain density:")
+    t.control(0x00010203, 0x85, 82, 10, 118, 63, DENSITY_ID.to_u16(), "")
+    t.control(0, 0x82, 10, 33, 66, 10, 0xffff, "&Sound volume:")
+    t.control(0x00010203, 0x85, 82, 30, 118, 63, VOLUME_ID.to_u16(), "")
+    t.control(0, 0x82, 10, 53, 190, 10, 0xffff, "Sound plays only in full-screen mode.")
+    t.control(0x00010000, 0x80, 10, 74, 74, 15, DEFAULTS_ID.to_u16(), "Restore &Defaults")
+    t.control(0x00010001, 0x80, 93, 74, 50, 15, 1, "OK")
+    t.control(0x00010000, 0x80, 150, 74, 50, 15, 2, "Cancel")
+    let _ = Settings.dialog(Win.module(0), t.data, owner, Callbacks.settings(), 0)
+}

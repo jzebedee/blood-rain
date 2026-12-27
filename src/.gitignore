@@ -1,0 +1,10 @@
+.blood/
+*.exe
+*.scr
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/src

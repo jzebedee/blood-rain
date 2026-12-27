@@ -1,0 +1,69 @@
+namespace src
+
+priv struct RainSound {
+    random: u32 = 0x71b5c38d
+    low: i32 = 0
+    bed: i32 = 0
+    transient: i32 = 0
+    phase: i32 = 0
+    pitch: i32 = 0
+}
+
+@overflow(wrap)
+priv fn synthesize(mut s: RainSound, mut pcm: [i16], gain_percent: i32) {
+    for sample in mut pcm {
+        let random = s.random
+        random = random ^ (random << 13)
+        random = random ^ (random >> 17)
+        random = random ^ (random << 5)
+        s.random = random
+
+        // A shaped noise bed under short, pitch-falling water impacts.
+        let white = (random >> 24).to_i32() - 128
+        s.low = (s.low * 7 + white * 32) / 8
+        s.bed = (s.bed * 63 + s.low) / 64
+        if (random & 2047) < 5 && s.transient < 900 {
+            s.transient = 1200 + ((random >> 12) & 2047).to_i32()
+            s.pitch = 100 + ((random >> 4) & 255).to_i32()
+            s.phase = 512
+        }
+        s.phase = (s.phase + s.pitch + s.transient / 22) & 2047
+        let triangle = 512 - magnitude(s.phase - 1024)
+        let mixed = (s.low - s.bed) * 2 + (triangle + white * 2) * s.transient / 512
+        sample = (mixed * gain_percent / 100).to_i16()
+        s.transient = s.transient * 126 / 128
+    }
+}
+
+test "PCM is continuous across audio buffer boundaries" {
+    let whole = [0i16; 1536]
+    let first = [0i16; 768]
+    let second = [0i16; 768]
+    let a = RainSound {}
+    let b = RainSound {}
+    synthesize(mut a, mut whole, 100)
+    synthesize(mut b, mut first, 100)
+    synthesize(mut b, mut second, 100)
+    let peak: i32 = 0
+    for i in 0..768 {
+        assert first[i] == whole[i]
+        assert second[i] == whole[i + 768]
+    }
+    for value in whole { peak = std.num.max(peak, magnitude(value.to_i32())) }
+    assert peak > 1000
+    assert peak < 10000
+}
+
+test "muting clears PCM and volume changes signal amplitude" {
+    let normal = [0i16; 768]
+    let adjusted = [0i16; 768]
+    let state = RainSound {}
+    synthesize(mut state, mut normal, 100)
+    for gain in [50i32, 150, 0] {
+        state = RainSound {}
+        synthesize(mut state, mut adjusted, gain)
+        for i in 0..768 {
+            assert adjusted[i].to_i32() == normal[i].to_i32() * gain / 100
+        }
+    }
+}
