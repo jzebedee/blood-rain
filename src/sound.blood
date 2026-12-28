@@ -9,7 +9,6 @@ priv struct RainSound {
     pitch: i32 = 0
 }
 
-@overflow(wrap)
 priv fn synthesize(mut s: RainSound, mut pcm: [i16], gain_percent: i32) {
     for sample in mut pcm {
         let random = s.random

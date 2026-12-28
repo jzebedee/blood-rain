@@ -86,8 +86,7 @@ priv fn impact(mut pixels: [u32], canvas: Canvas, x: i32, y: i32, age: i32, dept
     }
 }
 
-@overflow(wrap)
-priv fn render(mut pixels: [u32], sky: [u32], width: i32, height: i32, tick: u32, lanes_per_five: i32) {
+priv fn render(mut pixels: [u32], sky: [u32], width: i32, height: i32, tick: u64, lanes_per_five: i32) {
     for i in 0..sky.len() { pixels[i] = sky[i] }
     let canvas = Canvas { width, height }
     // Staggered ballistic lanes; a cycle keeps its seed through impact and splash.
@@ -98,9 +97,9 @@ priv fn render(mut pixels: [u32], sky: [u32], width: i32, height: i32, tick: u32
         let floor = height * (68 + ((key >> 18) % 29).to_i32()) / 100
         let flight = (floor + 24 + speed - 1) / speed
         let period = flight + 21 + ((key >> 4) & 15).to_i32()
-        let clock = tick + (key >> 16)
-        let seed = mix(key ^ (clock / period.to_u32()))
-        let age = (clock % period.to_u32()).to_i32()
+        let clock = tick + (key >> 16).to_u64()
+        let seed = mix(key ^ (clock / period.to_u64()).to_u32())
+        let age = (clock % period.to_u64()).to_i32()
         let land = (seed % width.to_u32()).to_i32()
         if age < flight {
             let y = floor - (flight - age) * speed

@@ -5,14 +5,13 @@ Package {
     ffi: Ffi {
         symbols: [
             "blood_rain_window_proc", "blood_rain_settings_proc",
-            "GetModuleHandleA", "GetTickCount64", "VirtualAlloc", "VirtualFree", "memcpy",
+            "GetModuleHandleA", "GetTickCount64",
             "RegisterClassA", "CreateWindowExA", "DestroyWindow", "IsWindow", "IsWindowVisible", "GetParent",
             "DefWindowProcA", "ShowWindow", "SetProcessDPIAware", "GetSystemMetrics", "GetCursorPos",
             "SetCursor", "PostQuitMessage", "PeekMessageA", "TranslateMessage", "DispatchMessageA",
             "MsgWaitForMultipleObjects", "GetClientRect", "SetWindowPos", "ValidateRect", "GetDC", "ReleaseDC",
             "StretchDIBits", "DialogBoxIndirectParamA", "EndDialog", "SendDlgItemMessageA", "MessageBoxA",
-            "RegGetValueA", "RegSetKeyValueA",
-            "waveOutOpen", "waveOutPrepareHeader", "waveOutWrite", "waveOutReset", "waveOutUnprepareHeader", "waveOutClose"
+            "RegGetValueA", "RegSetKeyValueA", "PlaySoundW"
         ]
         windows: Link {
             libs: ["user32", "gdi32", "winmm", "advapi32"]

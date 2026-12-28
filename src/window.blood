@@ -13,7 +13,7 @@ priv const WM_SYSCOMMAND: u32 = 0x0112
 @repr(C)
 priv struct WindowClass {
     style: u32 = 0
-    proc: u64
+    proc: std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>
     class_extra: i32 = 0
     window_extra: i32 = 0
     instance: u64
@@ -140,7 +140,7 @@ priv struct SaverWindow {
 priv fn open_window(parent: u64) -> Option<SaverWindow> needs { Win, Callbacks } {
     let name = c"Blood Rain"
     let instance = Win.module(0)
-    let cls = WindowClass { proc: Callbacks.window().raw(), instance, name: name.as_ptr() }
+    let cls = WindowClass { proc: Callbacks.window(), instance, name: name.as_ptr() }
     if Win.register(cls) == 0 { return .None }
 
     let dims = Rect {}

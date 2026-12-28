@@ -1,6 +1,6 @@
 # Blood Rain
 
-A Windows x64 screen saver: crimson rain falls from a dark sky, breaking into spray and ripples. The saver is written in Blood and calls Win32 directly for windowing, settings, and streamed mono PCM playback. There are no bundled assets.
+A Windows x64 screen saver: crimson rain falls from a dark sky, breaking into spray and ripples. The saver is written in Blood and calls Win32 directly. Full-screen mode synthesizes a seamless rain loop in memory. There are no bundled assets.
 
 ## Build
 

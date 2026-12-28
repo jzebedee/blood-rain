@@ -1,7 +1,9 @@
 namespace src
 
 priv const HKCU: u64 = 0xffffffff80000001
-priv const DEFAULT_CHOICES: u32 = 0x00020001 // Normal volume, Steady rain
+priv const DEFAULT_CHOICES: Choices = Choices { density_index: 1, volume_index: 2 }
+priv const DENSITY_VALUES: [i32; 3] = [2, 4, 7]
+priv const VOLUME_VALUES: [i32; 4] = [0, 50, 100, 150]
 priv const DENSITY_ID: i32 = 100
 priv const VOLUME_ID: i32 = 101
 priv const DEFAULTS_ID: i32 = 102
@@ -18,16 +20,25 @@ priv extern service Settings {
 @derive(Copy)
 priv struct Choices { density_index: u64, volume_index: u64 }
 
-priv fn rain_density(c: Choices) -> i32 { [2i32, 4, 7][c.density_index] }
-priv fn rain_gain(c: Choices) -> i32 { [0i32, 50, 100, 150][c.volume_index] }
+priv fn rain_density(c: Choices) -> i32 { DENSITY_VALUES[c.density_index] }
+priv fn rain_gain(c: Choices) -> i32 { VOLUME_VALUES[c.volume_index] }
+
+priv fn checked_choices(density: u64, volume: u64) -> Option<Choices> {
+    if density < DENSITY_VALUES.len() && volume < VOLUME_VALUES.len() {
+        .Some(Choices { density_index: density, volume_index: volume })
+    } else {
+        .None
+    }
+}
 
 priv fn load_choices() -> Choices needs { Settings } {
     let value: u32 = 0
     let size: u32 = 4
     // RRF_RT_REG_DWORD
-    if Settings.get(HKCU, c"Software\\Blood Rain", c"Options", 0x10, 0, mut value, mut size) != 0 ||
-        (value & 0xffff) >= 3 || (value >> 16) >= 4 { value = DEFAULT_CHOICES }
-    Choices { density_index: (value & 0xffff).to_u64(), volume_index: (value >> 16).to_u64() }
+    if Settings.get(HKCU, c"Software\\Blood Rain", c"Options", 0x10, 0, mut value, mut size) != 0 || size != 4 {
+        return DEFAULT_CHOICES
+    }
+    checked_choices((value & 0xffff).to_u64(), (value >> 16).to_u64()) ?? DEFAULT_CHOICES
 }
 
 priv fn select_choice(dialog: u64, id: i32, selected: u64) needs { Settings } {
@@ -58,15 +69,15 @@ priv fn handle_settings_message(dialog: u64, msg: u32, wp: u64) -> i64 needs { S
     if msg != 0x0111 { return 0 } // WM_COMMAND
     let id = wp.to_u16().to_i32()
     if id == DEFAULTS_ID {
-        select_choice(dialog, DENSITY_ID, (DEFAULT_CHOICES & 0xffff).to_u64())
-        select_choice(dialog, VOLUME_ID, (DEFAULT_CHOICES >> 16).to_u64())
+        select_choice(dialog, DENSITY_ID, DEFAULT_CHOICES.density_index)
+        select_choice(dialog, VOLUME_ID, DEFAULT_CHOICES.volume_index)
         return 1
     }
     if id != 1 { return 0 } // IDOK
     let density = Settings.send(dialog, DENSITY_ID, 0x0147, 0, 0) // CB_GETCURSEL
     let volume = Settings.send(dialog, VOLUME_ID, 0x0147, 0, 0)
-    if density < 0 || volume < 0 { return 1 }
-    let packed = density.to_u32() | (volume.to_u32() << 16)
+    let .Some(choices) = checked_choices(density.to_u64(), volume.to_u64()) else { return 1 }
+    let packed = choices.density_index.to_u32() | (choices.volume_index.to_u32() << 16)
     if Settings.set(HKCU, c"Software\\Blood Rain", c"Options", 4, [packed], 4) != 0 {
         let _ = Settings.alert(dialog, c"Could not save your screen saver settings.", c"Blood Rain Settings", 0x10)
     } else {
@@ -77,25 +88,37 @@ priv fn handle_settings_message(dialog: u64, msg: u32, wp: u64) -> i64 needs { S
 
 // DLGTEMPLATE and DLGITEMTEMPLATE mix DWORDs and UTF-16 words. DWORD storage
 // gives the template its required alignment; items also start on even words.
-priv struct DialogTemplate { data: [u32; 128], used: u64 = 0 }
+priv struct DialogTemplate { data: Vec<u32>, needs_high_word: bool = false }
 
 priv fn DialogTemplate.word(mut t: DialogTemplate, value: u16) {
-    let index = t.used / 2
-    t.data[index] = t.data[index] | (value.to_u32() << ((t.used % 2) * 16).to_u32())
-    t.used = t.used + 1
+    if t.needs_high_word {
+        let last = t.data.len() - 1
+        t.data[last] = t.data[last] | (value.to_u32() << 16)
+    } else {
+        t.data.push(value.to_u32())
+    }
+    t.needs_high_word = !t.needs_high_word
 }
 
 priv fn DialogTemplate.words(mut t: DialogTemplate, values: [u16]) {
     for value in values { t.word(value) }
 }
 
-priv fn DialogTemplate.text(mut t: DialogTemplate, ascii: str) {
-    for i in 0..ascii.len() { t.word(ascii.byte(i).to_u16()) }
+priv fn DialogTemplate.text(mut t: DialogTemplate, text: str) {
+    for cp in text.chars() {
+        if cp <= 0xffff {
+            t.word(cp.to_u16())
+        } else {
+            let pair = cp - 0x10000
+            t.word((0xd800 | (pair >> 10)).to_u16())
+            t.word((0xdc00 | (pair & 0x03ff)).to_u16())
+        }
+    }
     t.word(0)
 }
 
 priv fn DialogTemplate.control(mut t: DialogTemplate, style: u32, cls: u16, x: u16, y: u16, w: u16, h: u16, id: u16, label: str) {
-    if (t.used & 1) != 0 { t.word(0) }
+    if t.needs_high_word { t.word(0) }
     let flags = style | 0x50000000 // WS_CHILD | WS_VISIBLE
     t.words([flags.to_u16(), (flags >> 16).to_u16(), 0, 0, x, y, w, h, id, 0xffff, cls])
     t.text(label)
@@ -103,7 +126,7 @@ priv fn DialogTemplate.control(mut t: DialogTemplate, style: u32, cls: u16, x: u
 }
 
 priv fn configure(owner: u64) needs { Win, Settings, Callbacks } {
-    let t = DialogTemplate { data: [0u32; 128] }
+    let t = DialogTemplate { data: Vec.with_capacity(128) }
     // WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_SETFONT | DS_CENTER
     t.words([0x08c0u16, 0x80c8, 0, 0, 8, 0, 0, 210, 100, 0, 0])
     t.text("Blood Rain Settings")
